@@ -932,7 +932,7 @@ graph
 graph
   .command("export")
   .description(
-    "Export the graph as HTML, report, SVG, GraphML, Cypher, JSON, Obsidian vault, or Obsidian canvas. Combine flags to write multiple formats in one run."
+    "Export the graph as HTML, report, SVG, GraphML, Cypher, JSON, Excalidraw, Obsidian vault, or Obsidian canvas. Combine flags to write multiple formats in one run."
   )
   .option("--html <output>", "Output HTML file path")
   .option("--html-standalone <output>", "Output lightweight standalone HTML file path (vis.js, no build tooling)")
@@ -943,6 +943,7 @@ graph
   .option("--json <output>", "Output JSON file path")
   .option("--obsidian <output>", "Output Obsidian vault directory path")
   .option("--canvas <output>", "Output Obsidian canvas file path")
+  .option("--excalidraw <output>", "Output Excalidraw (.excalidraw) file path")
   .option("--full", "Disable overview sampling for HTML export", false)
   .action(
     async (options: {
@@ -955,6 +956,7 @@ graph
       json?: string;
       obsidian?: string;
       canvas?: string;
+      excalidraw?: string;
       full?: boolean;
     }) => {
       const targets = [
@@ -966,12 +968,13 @@ graph
         options.cypher ? ({ format: "cypher", outputPath: options.cypher } as const) : null,
         options.json ? ({ format: "json", outputPath: options.json } as const) : null,
         options.obsidian ? ({ format: "obsidian", outputPath: options.obsidian } as const) : null,
-        options.canvas ? ({ format: "canvas", outputPath: options.canvas } as const) : null
+        options.canvas ? ({ format: "canvas", outputPath: options.canvas } as const) : null,
+        options.excalidraw ? ({ format: "excalidraw", outputPath: options.excalidraw } as const) : null
       ].filter((target): target is NonNullable<typeof target> => Boolean(target));
 
       if (targets.length === 0) {
         throw new Error(
-          "Pass at least one of --html, --html-standalone, --report, --svg, --graphml, --cypher, --json, --obsidian, or --canvas."
+          "Pass at least one of --html, --html-standalone, --report, --svg, --graphml, --cypher, --json, --excalidraw, --obsidian, or --canvas."
         );
       }
 

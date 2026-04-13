@@ -55,7 +55,17 @@ export type Polarity = "positive" | "negative" | "neutral";
 export type OutputOrigin = "query" | "explore" | "source_brief" | "source_review" | "source_guide" | "source_session";
 export type OutputFormat = "markdown" | "report" | "slides" | "chart" | "image";
 export type OutputAssetRole = "primary" | "preview" | "manifest" | "poster";
-export type GraphExportFormat = "html" | "html-standalone" | "report" | "svg" | "graphml" | "cypher" | "json" | "obsidian" | "canvas";
+export type GraphExportFormat =
+  | "html"
+  | "html-standalone"
+  | "report"
+  | "svg"
+  | "graphml"
+  | "cypher"
+  | "json"
+  | "obsidian"
+  | "canvas"
+  | "excalidraw";
 export type PageStatus = "draft" | "candidate" | "active" | "archived";
 export type PageManager = "system" | "human";
 export type ApprovalEntryStatus = "pending" | "accepted" | "rejected";

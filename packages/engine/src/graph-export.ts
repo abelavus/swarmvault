@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -452,6 +453,370 @@ function renderJson(graph: GraphArtifact): string {
   return JSON.stringify(payload, null, 2);
 }
 
+/* -------------------------------------------------------------------------- */
+/*  Excalidraw export                                                         */
+/* -------------------------------------------------------------------------- */
+
+const EXCALIDRAW_NODE_COLORS: Record<string, { bg: string; stroke: string }> = {
+  source: { bg: "#fef3c7", stroke: "#f59e0b" },
+  module: { bg: "#ffe4e6", stroke: "#fb7185" },
+  symbol: { bg: "#ede9fe", stroke: "#8b5cf6" },
+  rationale: { bg: "#ccfbf1", stroke: "#14b8a6" },
+  concept: { bg: "#e0f2fe", stroke: "#0ea5e9" },
+  entity: { bg: "#dcfce7", stroke: "#22c55e" }
+};
+
+const EXCALIDRAW_COMMUNITY_PALETTE = [
+  "#f59e0b",
+  "#fb7185",
+  "#8b5cf6",
+  "#14b8a6",
+  "#0ea5e9",
+  "#22c55e",
+  "#f97316",
+  "#a78bfa",
+  "#2dd4bf",
+  "#38bdf8",
+  "#facc15",
+  "#e879f9",
+  "#34d399",
+  "#60a5fa",
+  "#fb923c"
+];
+
+function excalidrawId(): string {
+  return crypto.randomBytes(10).toString("hex");
+}
+
+function measureText(text: string, fontSize: number): { width: number; height: number } {
+  // Approximate character width as 0.6 × fontSize for sans-serif
+  const width = text.length * fontSize * 0.6;
+  const height = fontSize * 1.4;
+  return { width, height };
+}
+
+function renderExcalidraw(graph: GraphArtifact): string {
+  const layout = layoutGraph(graph);
+  const communities = sortedCommunities(graph);
+  const positionedById = new Map(layout.nodes.map((item) => [item.node.id, item]));
+  const columns = Math.max(1, Math.ceil(Math.sqrt(Math.max(1, communities.length))));
+
+  const elements: unknown[] = [];
+
+  // --- Community label frames ---
+  for (let i = 0; i < communities.length; i++) {
+    const community = communities[i];
+    const col = i % columns;
+    const row = Math.floor(i / columns);
+    const centerX = 240 + col * 460;
+    const centerY = 220 + row * 360;
+    const members = community.nodeIds.map((id) => positionedById.get(id)).filter((n): n is PositionedNode => Boolean(n));
+    const radius = members.length > 0 ? Math.max(40, 36 * Math.sqrt(members.length)) : 40;
+    const pad = 60;
+    const frameBgColor = EXCALIDRAW_COMMUNITY_PALETTE[i % EXCALIDRAW_COMMUNITY_PALETTE.length];
+
+    // Community background rectangle (subtle frame)
+    elements.push({
+      id: excalidrawId(),
+      type: "rectangle",
+      x: centerX - radius - pad,
+      y: centerY - radius - pad - 30,
+      width: (radius + pad) * 2,
+      height: (radius + pad) * 2 + 30,
+      angle: 0,
+      strokeColor: frameBgColor,
+      backgroundColor: "transparent",
+      fillStyle: "solid",
+      strokeWidth: 1,
+      strokeStyle: "dashed",
+      roughness: 0,
+      opacity: 40,
+      roundness: { type: 3 },
+      isDeleted: false,
+      boundElements: null,
+      updated: Date.now(),
+      link: null,
+      locked: false
+    });
+
+    // Community label text
+    const labelMetrics = measureText(community.label, 18);
+    elements.push({
+      id: excalidrawId(),
+      type: "text",
+      x: centerX - labelMetrics.width / 2,
+      y: centerY - radius - pad - 24,
+      width: labelMetrics.width,
+      height: labelMetrics.height,
+      angle: 0,
+      strokeColor: frameBgColor,
+      backgroundColor: "transparent",
+      fillStyle: "solid",
+      strokeWidth: 1,
+      strokeStyle: "solid",
+      roughness: 0,
+      opacity: 100,
+      text: community.label,
+      fontSize: 18,
+      fontFamily: 3,
+      textAlign: "center",
+      verticalAlign: "top",
+      originalText: community.label,
+      autoResize: true,
+      lineHeight: 1.2,
+      isDeleted: false,
+      boundElements: null,
+      updated: Date.now(),
+      link: null,
+      locked: false
+    });
+  }
+
+  // --- Edges (drawn before nodes so they layer underneath) ---
+  for (const edge of [...graph.edges].sort((a, b) => a.id.localeCompare(b.id))) {
+    const source = positionedById.get(edge.source);
+    const target = positionedById.get(edge.target);
+    if (!source || !target) continue;
+
+    const strokeWidth = Math.max(1, Math.min(3, edge.confidence * 2.5));
+    const isDashed = edge.evidenceClass === "inferred" || edge.evidenceClass === "ambiguous";
+
+    elements.push({
+      id: excalidrawId(),
+      type: "arrow",
+      x: source.x,
+      y: source.y,
+      width: target.x - source.x,
+      height: target.y - source.y,
+      angle: 0,
+      strokeColor: "#64748b",
+      backgroundColor: "transparent",
+      fillStyle: "solid",
+      strokeWidth,
+      strokeStyle: isDashed ? "dashed" : "solid",
+      roughness: 0,
+      opacity: 55,
+      points: [
+        [0, 0],
+        [target.x - source.x, target.y - source.y]
+      ],
+      lastCommittedPoint: null,
+      startBinding: null,
+      endBinding: null,
+      startArrowhead: null,
+      endArrowhead: "arrow",
+      isDeleted: false,
+      boundElements: null,
+      updated: Date.now(),
+      link: null,
+      locked: false
+    });
+  }
+
+  // --- Node shapes + labels ---
+  const nodeWidth = 120;
+  const nodeHeight = 40;
+  for (const positioned of layout.nodes) {
+    const { node, x, y } = positioned;
+    const colors = EXCALIDRAW_NODE_COLORS[node.type] ?? { bg: "#f1f5f9", stroke: "#94a3b8" };
+    const isGod = node.isGodNode;
+
+    // Node type determines shape
+    if (node.type === "module") {
+      // Rounded rectangle
+      elements.push({
+        id: excalidrawId(),
+        type: "rectangle",
+        x: x - nodeWidth / 2,
+        y: y - nodeHeight / 2,
+        width: nodeWidth,
+        height: nodeHeight,
+        angle: 0,
+        strokeColor: colors.stroke,
+        backgroundColor: colors.bg,
+        fillStyle: "solid",
+        strokeWidth: isGod ? 3 : 2,
+        strokeStyle: "solid",
+        roughness: 0,
+        opacity: 100,
+        roundness: { type: 3 },
+        isDeleted: false,
+        boundElements: null,
+        updated: Date.now(),
+        link: null,
+        locked: false
+      });
+    } else if (node.type === "symbol") {
+      // Diamond
+      elements.push({
+        id: excalidrawId(),
+        type: "diamond",
+        x: x - 24,
+        y: y - 24,
+        width: 48,
+        height: 48,
+        angle: 0,
+        strokeColor: colors.stroke,
+        backgroundColor: colors.bg,
+        fillStyle: "solid",
+        strokeWidth: isGod ? 3 : 2,
+        strokeStyle: "solid",
+        roughness: 0,
+        opacity: 100,
+        isDeleted: false,
+        boundElements: null,
+        updated: Date.now(),
+        link: null,
+        locked: false
+      });
+    } else {
+      // Ellipse for concept, entity, source, rationale, and others
+      const r = isGod ? 28 : 22;
+      elements.push({
+        id: excalidrawId(),
+        type: "ellipse",
+        x: x - r,
+        y: y - r,
+        width: r * 2,
+        height: r * 2,
+        angle: 0,
+        strokeColor: colors.stroke,
+        backgroundColor: colors.bg,
+        fillStyle: "solid",
+        strokeWidth: isGod ? 3 : 2,
+        strokeStyle: "solid",
+        roughness: 0,
+        opacity: 100,
+        isDeleted: false,
+        boundElements: null,
+        updated: Date.now(),
+        link: null,
+        locked: false
+      });
+    }
+
+    // Node label text
+    const label = node.label.length > 18 ? `${node.label.slice(0, 16)}…` : node.label;
+    const labelMetrics = measureText(label, 12);
+    elements.push({
+      id: excalidrawId(),
+      type: "text",
+      x: x - labelMetrics.width / 2,
+      y: y + (node.type === "module" ? nodeHeight / 2 : node.type === "symbol" ? 26 : isGod ? 30 : 24) + 4,
+      width: labelMetrics.width,
+      height: labelMetrics.height,
+      angle: 0,
+      strokeColor: "#1e293b",
+      backgroundColor: "transparent",
+      fillStyle: "solid",
+      strokeWidth: 1,
+      strokeStyle: "solid",
+      roughness: 0,
+      opacity: 100,
+      text: label,
+      fontSize: 12,
+      fontFamily: 3,
+      textAlign: "center",
+      verticalAlign: "top",
+      originalText: label,
+      autoResize: true,
+      lineHeight: 1.2,
+      isDeleted: false,
+      boundElements: null,
+      updated: Date.now(),
+      link: null,
+      locked: false
+    });
+  }
+
+  // --- Legend ---
+  const legendX = 20;
+  const legendY = 20;
+  const legendTypes: Array<{ type: string; label: string }> = [
+    { type: "source", label: "Source" },
+    { type: "concept", label: "Concept" },
+    { type: "entity", label: "Entity" },
+    { type: "module", label: "Module" },
+    { type: "symbol", label: "Symbol" },
+    { type: "rationale", label: "Rationale" }
+  ];
+
+  for (let i = 0; i < legendTypes.length; i++) {
+    const entry = legendTypes[i];
+    const colors = EXCALIDRAW_NODE_COLORS[entry.type]!;
+    const cy = legendY + i * 28;
+
+    // Color swatch
+    elements.push({
+      id: excalidrawId(),
+      type: "ellipse",
+      x: legendX,
+      y: cy,
+      width: 16,
+      height: 16,
+      angle: 0,
+      strokeColor: colors.stroke,
+      backgroundColor: colors.bg,
+      fillStyle: "solid",
+      strokeWidth: 1.5,
+      strokeStyle: "solid",
+      roughness: 0,
+      opacity: 100,
+      isDeleted: false,
+      boundElements: null,
+      updated: Date.now(),
+      link: null,
+      locked: false
+    });
+
+    // Legend label
+    const lm = measureText(entry.label, 14);
+    elements.push({
+      id: excalidrawId(),
+      type: "text",
+      x: legendX + 24,
+      y: cy + 1,
+      width: lm.width,
+      height: lm.height,
+      angle: 0,
+      strokeColor: "#1e293b",
+      backgroundColor: "transparent",
+      fillStyle: "solid",
+      strokeWidth: 1,
+      strokeStyle: "solid",
+      roughness: 0,
+      opacity: 100,
+      text: entry.label,
+      fontSize: 14,
+      fontFamily: 3,
+      textAlign: "left",
+      verticalAlign: "top",
+      originalText: entry.label,
+      autoResize: true,
+      lineHeight: 1.2,
+      isDeleted: false,
+      boundElements: null,
+      updated: Date.now(),
+      link: null,
+      locked: false
+    });
+  }
+
+  const excalidrawFile = {
+    type: "excalidraw",
+    version: 2,
+    source: "swarmvault",
+    elements,
+    appState: {
+      viewBackgroundColor: "#ffffff",
+      gridSize: null
+    },
+    files: {}
+  };
+
+  return JSON.stringify(excalidrawFile, null, 2);
+}
+
 function renderHtmlStandalone(graph: GraphArtifact): string {
   const communities = sortedCommunities(graph);
 
@@ -763,7 +1128,9 @@ export async function exportGraphFormat(
           ? renderSvg(graph)
           : format === "graphml"
             ? renderGraphMl(graph)
-            : renderCypher(graph);
+            : format === "excalidraw"
+              ? renderExcalidraw(graph)
+              : renderCypher(graph);
   const resolvedPath = await writeGraphExport(outputPath, rendered);
   return { format, outputPath: resolvedPath };
 }
