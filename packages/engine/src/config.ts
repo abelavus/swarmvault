@@ -226,7 +226,16 @@ const vaultConfigSchema = z.object({
       rerank: z.boolean().optional()
     })
     .optional(),
-  autoCommit: z.boolean().optional()
+  autoCommit: z.boolean().optional(),
+  confluence: z
+    .object({
+      baseUrl: z.string().url(),
+      apiKeyEnv: z.string().min(1).default("CONFLUENCE_API_TOKEN"),
+      defaultMaxPages: z.number().int().positive().default(50),
+      defaultMaxDepth: z.number().int().positive().default(5),
+      sanitize: z.boolean().default(true)
+    })
+    .optional()
 });
 
 function normalizeProfilePresets(presets: VaultProfilePreset[]): VaultProfilePreset[] {

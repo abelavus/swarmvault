@@ -41,6 +41,7 @@ import {
   listSchedules,
   loadVaultConfig,
   pathGraphVault,
+  previewConfluenceSource,
   promoteCandidate,
   pushGraphNeo4j,
   queryGraphVault,
@@ -290,6 +291,8 @@ program
   .option("--include-resources", "Also ingest repo files classified as resources", false)
   .option("--include-generated", "Also ingest repo files classified as generated output", false)
   .option("--no-gitignore", "Ignore .gitignore rules when ingesting a directory")
+  .option("--sanitize", "Enable PII/secret sanitization on ingested content")
+  .option("--no-sanitize", "Disable PII/secret sanitization")
   .option("--commit", "Auto-commit wiki and state changes after ingest")
   .action(
     async (
@@ -305,6 +308,7 @@ program
         includeResources?: boolean;
         includeGenerated?: boolean;
         gitignore?: boolean;
+        sanitize?: boolean;
         review?: boolean;
         guide?: boolean;
         answersFile?: string;
@@ -334,7 +338,8 @@ program
         exclude: options.exclude,
         maxFiles,
         gitignore: options.gitignore,
-        extractClasses
+        extractClasses,
+        sanitize: options.sanitize
       };
       const directoryResult = !/^https?:\/\//i.test(input)
         ? await import("node:fs/promises").then((fs) =>
@@ -478,20 +483,27 @@ program
     }
   });
 
-const source = program.command("source").description("Manage recurring local files, directories, public repos, and docs sources.");
+const source = program
+  .command("source")
+  .description("Manage recurring local files, directories, public repos, docs sources, and Confluence pages.");
 
 source
   .command("add")
-  .description("Register and sync a managed source from a local file, directory, public GitHub repo root URL, or docs hub URL.")
-  .argument("<input>", "Local file path, directory path, public GitHub repo root URL, or docs hub URL")
+  .description(
+    "Register and sync a managed source from a local file, directory, public GitHub repo root URL, docs hub URL, or Confluence page URL."
+  )
+  .argument("<input>", "Local file path, directory path, public GitHub repo root URL, docs hub URL, or Confluence page URL/ID")
   .option("--no-compile", "Register and sync without compiling the vault")
   .option("--no-brief", "Skip source brief generation after sync")
   .option("--review", "Stage a source review artifact after sync and compile", false)
   .option("--guide", "Stage a guided source integration bundle after sync and compile (default: from config)")
   .option("--no-guide", "Skip guided mode even if enabled in config")
   .option("--answers-file <path>", "JSON file with guided-session answers keyed by question id or listed in prompt order")
-  .option("--max-pages <n>", "Maximum number of pages to crawl for docs sources")
-  .option("--max-depth <n>", "Maximum crawl depth for docs sources")
+  .option("--max-pages <n>", "Maximum number of pages to crawl for docs or Confluence sources")
+  .option("--max-depth <n>", "Maximum crawl depth for docs or Confluence sources")
+  .option("--recursive", "Recursively export child pages (Confluence sources)", false)
+  .option("--sanitize", "Enable PII/secret sanitization on ingested content")
+  .option("--no-sanitize", "Disable PII/secret sanitization")
   .action(
     async (
       input: string,
@@ -503,6 +515,8 @@ source
         answersFile?: string;
         maxPages?: string;
         maxDepth?: string;
+        recursive?: boolean;
+        sanitize?: boolean;
       }
     ) => {
       const guideAnswers = readGuideAnswersFile(options.answersFile);
@@ -515,7 +529,9 @@ source
         guide: guideEnabled,
         guideAnswers,
         maxPages: options.maxPages ? parsePositiveInt(options.maxPages, 0) || undefined : undefined,
-        maxDepth: options.maxDepth ? parsePositiveInt(options.maxDepth, 0) || undefined : undefined
+        maxDepth: options.maxDepth ? parsePositiveInt(options.maxDepth, 0) || undefined : undefined,
+        confluenceRecursive: options.recursive,
+        sanitize: options.sanitize
       });
       if (result.guide && !options.answersFile) {
         result.guide = await completeGuideInteractively(result.guide, result.source.id);
@@ -536,6 +552,32 @@ source
                   : ""
             }`
         );
+      }
+    }
+  );
+
+source
+  .command("preview")
+  .description("Preview the Confluence page tree that would be exported.")
+  .argument("<input>", "Confluence page URL or bare page ID")
+  .option("--max-pages <n>", "Maximum number of pages to preview", "50")
+  .option("--max-depth <n>", "Maximum depth to preview", "5")
+  .action(
+    async (
+      input: string,
+      options: {
+        maxPages?: string;
+        maxDepth?: string;
+      }
+    ) => {
+      const result = await previewConfluenceSource(process.cwd(), input, {
+        maxPages: options.maxPages ? parsePositiveInt(options.maxPages, 0) || undefined : undefined,
+        maxDepth: options.maxDepth ? parsePositiveInt(options.maxDepth, 0) || undefined : undefined
+      });
+      if (isJson()) {
+        emitJson(result.preview);
+      } else {
+        log(result.rendered);
       }
     }
   );

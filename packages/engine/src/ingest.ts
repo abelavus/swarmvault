@@ -3055,6 +3055,20 @@ export async function ingestInputDetailed(rootDir: string, input: string, option
     ? await prepareUrlInputs(rootDir, input, normalizedOptions)
     : await prepareFileInputs(rootDir, absoluteInput, repoRoot);
 
+  if (options?.sanitize) {
+    const { sanitizeContent } = await import("./sanitizer.js");
+    for (const item of prepared) {
+      if (item.payloadBytes && item.sourceKind !== "image" && item.sourceKind !== "audio" && item.sourceKind !== "binary") {
+        const text = Buffer.from(item.payloadBytes).toString("utf8");
+        const result = sanitizeContent(text);
+        if (result.redactionCount > 0) {
+          item.payloadBytes = Buffer.from(result.sanitized, "utf8");
+          item.contentHash = sha256(result.sanitized);
+        }
+      }
+    }
+  }
+
   return await persistPreparedInputs(rootDir, input, prepared, paths);
 }
 

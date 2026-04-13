@@ -3,6 +3,7 @@
 export { installAgent, installConfiguredAgents } from "./agents.js";
 export { autoCommitWikiChanges } from "./auto-commit.js";
 export { defaultVaultConfig, defaultVaultSchema, initWorkspace, loadVaultConfig, resolvePaths } from "./config.js";
+export { isConfluenceUrl } from "./confluence.js";
 export { exportGraphFormat, exportGraphReportHtml, exportObsidianCanvas, exportObsidianVault } from "./graph-export.js";
 export { pushGraphNeo4j } from "./graph-push.js";
 export { blastRadius, graphDiff } from "./graph-tools.js";
@@ -21,6 +22,7 @@ export {
 } from "./ingest.js";
 export { createMcpServer, startMcpServer } from "./mcp.js";
 export { assertProviderCapability, createProvider, getProviderForTask } from "./providers/registry.js";
+export { sanitizeContent } from "./sanitizer.js";
 export { listSchedules, runSchedule, serveSchedules } from "./schedule.js";
 export { loadVaultSchema, loadVaultSchemas } from "./schema.js";
 export {
@@ -29,6 +31,7 @@ export {
   guideManagedSource,
   guideSourceScope,
   listManagedSourceRecords,
+  previewConfluenceSource,
   reloadManagedSources,
   resumeSourceSession,
   reviewManagedSource,

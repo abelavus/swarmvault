@@ -4,10 +4,20 @@ import path from "node:path";
 import matter from "gray-matter";
 import { JSDOM } from "jsdom";
 import { loadVaultConfig } from "./config.js";
+import {
+  type ConfluenceClientConfig,
+  crawlConfluenceSource,
+  isConfluenceUrl,
+  parseConfluenceInput,
+  previewConfluenceTree,
+  renderPreviewTree,
+  resolveConfluenceAuth
+} from "./confluence.js";
 import { ingestDirectory, ingestInputDetailed, listManifests, removeManifestBySourceId, validateUrlSafety } from "./ingest.js";
 import { buildOutputPage } from "./markdown.js";
 import { parseStoredPage } from "./pages.js";
 import { getProviderForTask } from "./providers/registry.js";
+import { sanitizeContent } from "./sanitizer.js";
 import { buildSchemaPrompt, composeVaultSchema, type LoadedVaultSchemas, loadVaultSchemas } from "./schema.js";
 import { ensureManagedSourcesArtifact, loadManagedSources, managedSourceWorkingDir, saveManagedSources } from "./source-registry.js";
 import {
@@ -17,6 +27,7 @@ import {
   writeGuidedSourceSession
 } from "./source-sessions.js";
 import type {
+  ConfluencePreviewResult,
   GraphArtifact,
   GuidedSourceSessionAnswers,
   GuidedSourceSessionQuestion,
@@ -61,7 +72,8 @@ type ManagedSourceInput =
   | { kind: "directory"; path: string; repoRoot: string; title: string }
   | { kind: "file"; path: string; title: string }
   | { kind: "github_repo"; url: string; cloneUrl: string; title: string }
-  | { kind: "crawl_url"; url: string; title: string };
+  | { kind: "crawl_url"; url: string; title: string }
+  | { kind: "confluence_page"; url: string; baseUrl: string; pageId: string; title: string; recursive: boolean; apiKeyEnv: string };
 
 type ManagedSourceSyncResult = {
   sourceIds: string[];
@@ -313,10 +325,35 @@ function matchesManagedSourceSpec(existing: ManagedSourceRecord, input: ManagedS
   if (input.kind === "directory" || input.kind === "file") {
     return path.resolve(existing.path ?? "") === path.resolve(input.path);
   }
+  if (input.kind === "confluence_page") {
+    return existing.confluenceBaseUrl === input.baseUrl && existing.confluencePageId === input.pageId;
+  }
   return (existing.url ?? "") === input.url;
 }
 
-async function resolveManagedSourceInput(rootDir: string, input: string): Promise<ManagedSourceInput> {
+async function resolveManagedSourceInput(
+  rootDir: string,
+  input: string,
+  options?: Pick<ManagedSourceAddOptions, "confluenceApiKeyEnv" | "confluenceRecursive">
+): Promise<ManagedSourceInput> {
+  // Bare numeric Confluence page ID
+  if (/^\d+$/.test(input.trim())) {
+    const { config: vaultConfig } = await loadVaultConfig(rootDir);
+    if (vaultConfig.confluence?.baseUrl) {
+      const confluenceApiKeyEnv = options?.confluenceApiKeyEnv ?? vaultConfig.confluence.apiKeyEnv;
+      const parsed = parseConfluenceInput(input, vaultConfig.confluence.baseUrl);
+      return {
+        kind: "confluence_page",
+        url: `${parsed.baseUrl}/wiki/pages/viewpage.action?pageId=${parsed.pageId}`,
+        baseUrl: parsed.baseUrl,
+        pageId: parsed.pageId,
+        title: `Confluence page ${parsed.pageId}`,
+        recursive: options?.confluenceRecursive ?? false,
+        apiKeyEnv: confluenceApiKeyEnv
+      };
+    }
+  }
+
   const absoluteInput = path.resolve(rootDir, input);
   if (!(input.startsWith("http://") || input.startsWith("https://"))) {
     const stat = await fs.stat(absoluteInput).catch(() => null);
@@ -343,6 +380,23 @@ async function resolveManagedSourceInput(rootDir: string, input: string): Promis
       path: absoluteInput,
       repoRoot,
       title: path.basename(absoluteInput) || absoluteInput
+    };
+  }
+
+  // Auto-detect Confluence URLs
+  if (isConfluenceUrl(input)) {
+    const { config: vaultCfg } = await loadVaultConfig(rootDir);
+    const confluenceApiKeyEnv = options?.confluenceApiKeyEnv ?? vaultCfg.confluence?.apiKeyEnv ?? "CONFLUENCE_API_TOKEN";
+    const configBaseUrl = vaultCfg.confluence?.baseUrl;
+    const parsed = parseConfluenceInput(input, configBaseUrl);
+    return {
+      kind: "confluence_page",
+      url: `${parsed.baseUrl}/wiki/pages/viewpage.action?pageId=${parsed.pageId}`,
+      baseUrl: parsed.baseUrl,
+      pageId: parsed.pageId,
+      title: `Confluence page ${parsed.pageId}`,
+      recursive: options?.confluenceRecursive ?? false,
+      apiKeyEnv: confluenceApiKeyEnv
     };
   }
 
@@ -514,10 +568,81 @@ async function syncCrawlSource(
   };
 }
 
+async function syncConfluenceSource(
+  rootDir: string,
+  entry: ManagedSourceRecord,
+  options: Pick<ManagedSourceReloadOptions, "maxPages" | "maxDepth" | "sanitize">
+): Promise<ManagedSourceSyncResult> {
+  if (!entry.confluenceBaseUrl || !entry.confluencePageId || !entry.confluenceApiKeyEnv) {
+    throw new Error(`Managed source ${entry.id} is missing Confluence configuration.`);
+  }
+  const confluenceConfig: ConfluenceClientConfig = {
+    baseUrl: entry.confluenceBaseUrl,
+    apiKeyEnv: entry.confluenceApiKeyEnv
+  };
+  const { config: vaultConf } = await loadVaultConfig(rootDir);
+  const defaultMaxPages = vaultConf.confluence?.defaultMaxPages ?? 50;
+  const defaultMaxDepth = vaultConf.confluence?.defaultMaxDepth ?? 5;
+  const shouldSanitize = options.sanitize ?? vaultConf.confluence?.sanitize ?? true;
+
+  const auth = resolveConfluenceAuth(entry.confluenceApiKeyEnv);
+  const crawl = await crawlConfluenceSource(confluenceConfig, entry.confluencePageId, auth, {
+    recursive: entry.confluenceRecursive ?? false,
+    maxPages: options.maxPages ?? defaultMaxPages,
+    maxDepth: options.maxDepth ?? defaultMaxDepth
+  });
+
+  const previousSourceIds = [...entry.sourceIds];
+  const currentSourceIds: string[] = [];
+  let importedCount = 0;
+  let updatedCount = 0;
+  for (const page of crawl.pages) {
+    let { markdown } = page;
+    if (shouldSanitize) {
+      const sanitized = sanitizeContent(markdown);
+      markdown = sanitized.sanitized;
+    }
+
+    // Write markdown to a temp file and ingest it
+    const tempDir = path.join((await loadVaultConfig(rootDir)).paths.managedSourcesDir, entry.id, "pages");
+    await ensureDir(tempDir);
+    const pagePath = path.join(tempDir, `${page.pageId}.md`);
+    await fs.writeFile(pagePath, `# ${page.title}\n\n${markdown}`, "utf8");
+    const persisted = await ingestInputDetailed(rootDir, pagePath);
+    currentSourceIds.push(...persisted.created.map((manifest) => manifest.sourceId));
+    currentSourceIds.push(...persisted.updated.map((manifest) => manifest.sourceId));
+    currentSourceIds.push(...persisted.unchanged.map((manifest) => manifest.sourceId));
+    importedCount += persisted.created.length;
+    updatedCount += persisted.updated.length;
+  }
+
+  let removedCount = 0;
+  for (const sourceId of previousSourceIds) {
+    if (currentSourceIds.includes(sourceId)) {
+      continue;
+    }
+    if (await removeManifestBySourceId(rootDir, sourceId)) {
+      removedCount += 1;
+    }
+  }
+  return {
+    title: crawl.title,
+    sourceIds: uniqueStrings(currentSourceIds).sort((left, right) => left.localeCompare(right)),
+    counts: {
+      scannedCount: crawl.pages.length,
+      importedCount,
+      updatedCount,
+      removedCount,
+      skippedCount: 0
+    },
+    changed: importedCount + updatedCount + removedCount > 0
+  };
+}
+
 async function syncManagedSource(
   rootDir: string,
   entry: ManagedSourceRecord,
-  options: Pick<ManagedSourceReloadOptions, "maxPages" | "maxDepth">
+  options: Pick<ManagedSourceReloadOptions, "maxPages" | "maxDepth" | "sanitize">
 ): Promise<ManagedSourceRecord & { changed: boolean }> {
   const now = new Date().toISOString();
   try {
@@ -558,6 +683,8 @@ async function syncManagedSource(
       sync = await syncFileSource(rootDir, entry.path);
     } else if (entry.kind === "github_repo") {
       sync = await syncGitHubRepoSource(rootDir, entry);
+    } else if (entry.kind === "confluence_page") {
+      sync = await syncConfluenceSource(rootDir, entry, options);
     } else {
       sync = await syncCrawlSource(rootDir, entry, options);
     }
@@ -2079,14 +2206,16 @@ export async function addManagedSource(
   const briefRequested = guideRequested ? true : (options.brief ?? true);
   const reviewRequested = guideRequested ? false : (options.review ?? false);
   const sources = await loadManagedSources(rootDir);
-  const resolved = await resolveManagedSourceInput(rootDir, input);
+  const resolved = await resolveManagedSourceInput(rootDir, input, options);
   const existing = sources.find((candidate) => matchesManagedSourceSpec(candidate, resolved));
   const now = new Date().toISOString();
   const source: ManagedSourceRecord = existing ?? {
     id:
       resolved.kind === "directory" || resolved.kind === "file"
         ? stableManagedSourceId(resolved.kind, path.resolve(resolved.path), resolved.title)
-        : stableManagedSourceId(resolved.kind, resolved.url, resolved.title),
+        : resolved.kind === "confluence_page"
+          ? stableManagedSourceId(resolved.kind, `${resolved.baseUrl}:${resolved.pageId}`, resolved.title)
+          : stableManagedSourceId(resolved.kind, resolved.url, resolved.title),
     kind: resolved.kind,
     title: resolved.title,
     path: resolved.kind === "directory" || resolved.kind === "file" ? resolved.path : undefined,
@@ -2095,7 +2224,15 @@ export async function addManagedSource(
     createdAt: now,
     updatedAt: now,
     status: "ready",
-    sourceIds: []
+    sourceIds: [],
+    ...(resolved.kind === "confluence_page"
+      ? {
+          confluenceBaseUrl: resolved.baseUrl,
+          confluencePageId: resolved.pageId,
+          confluenceApiKeyEnv: resolved.apiKeyEnv,
+          confluenceRecursive: resolved.recursive
+        }
+      : {})
   };
 
   const synced = await syncManagedSource(rootDir, source, options);
@@ -2254,4 +2391,34 @@ export async function deleteManagedSource(rootDir: string, id: string): Promise<
   const workingDir = await managedSourceWorkingDir(rootDir, id);
   await fs.rm(workingDir, { recursive: true, force: true });
   return { removed: target };
+}
+
+/**
+ * Preview the Confluence page tree that would be exported.
+ * Returns the tree structure and a human-readable text representation.
+ */
+export async function previewConfluenceSource(
+  rootDir: string,
+  input: string,
+  options: {
+    confluenceApiKeyEnv?: string;
+    maxPages?: number;
+    maxDepth?: number;
+  } = {}
+): Promise<{ preview: ConfluencePreviewResult; rendered: string }> {
+  const { config: vaultCfg2 } = await loadVaultConfig(rootDir);
+  const configBaseUrl = vaultCfg2.confluence?.baseUrl;
+  const apiKeyEnv = options.confluenceApiKeyEnv ?? vaultCfg2.confluence?.apiKeyEnv ?? "CONFLUENCE_API_TOKEN";
+  const maxPages = options.maxPages ?? vaultCfg2.confluence?.defaultMaxPages ?? 50;
+  const maxDepth = options.maxDepth ?? vaultCfg2.confluence?.defaultMaxDepth ?? 5;
+
+  const parsed = parseConfluenceInput(input, configBaseUrl);
+  const confluenceConfig: ConfluenceClientConfig = {
+    baseUrl: parsed.baseUrl,
+    apiKeyEnv
+  };
+  const auth = resolveConfluenceAuth(apiKeyEnv);
+  const preview = await previewConfluenceTree(confluenceConfig, parsed.pageId, auth, maxPages, maxDepth);
+  const rendered = renderPreviewTree(preview);
+  return { preview, rendered };
 }
