@@ -96,7 +96,7 @@ export type SourceKind =
   | "code";
 export type SourceCaptureType = "arxiv" | "doi" | "tweet" | "article" | "url";
 export type SourceClass = "first_party" | "third_party" | "resource" | "generated";
-export type ManagedSourceKind = "directory" | "file" | "github_repo" | "crawl_url";
+export type ManagedSourceKind = "directory" | "file" | "github_repo" | "crawl_url" | "confluence_page";
 export type ManagedSourceStatus = "ready" | "missing" | "error";
 export type CodeLanguage =
   | "javascript"
@@ -303,6 +303,25 @@ export interface VaultConfig {
     rerank?: boolean;
   };
   autoCommit?: boolean;
+  confluence?: {
+    baseUrl: string;
+    apiKeyEnv: string;
+    defaultMaxPages: number;
+    defaultMaxDepth: number;
+    sanitize: boolean;
+  };
+}
+
+export interface ConfluencePreviewNode {
+  pageId: string;
+  title: string;
+  depth: number;
+  children: ConfluencePreviewNode[];
+}
+
+export interface ConfluencePreviewResult {
+  root: ConfluencePreviewNode;
+  totalPages: number;
 }
 
 export interface ResolvedPaths {
@@ -418,6 +437,7 @@ export interface IngestOptions {
   maxFiles?: number;
   gitignore?: boolean;
   extractClasses?: SourceClass[];
+  sanitize?: boolean;
 }
 
 export interface DirectoryIngestSkip {
@@ -499,6 +519,10 @@ export interface ManagedSourceRecord {
   lastSyncCounts?: ManagedSourceSyncCounts;
   lastError?: string;
   changed?: boolean;
+  confluenceBaseUrl?: string;
+  confluencePageId?: string;
+  confluenceApiKeyEnv?: string;
+  confluenceRecursive?: boolean;
 }
 
 export interface ManagedSourcesArtifact {
@@ -1006,6 +1030,10 @@ export interface ManagedSourceAddOptions {
   guideAnswers?: GuidedSourceSessionAnswers;
   maxPages?: number;
   maxDepth?: number;
+  confluenceApiKeyEnv?: string;
+  confluenceRecursive?: boolean;
+  sanitize?: boolean;
+  preview?: boolean;
 }
 
 export interface ManagedSourceReloadOptions extends ManagedSourceAddOptions {
